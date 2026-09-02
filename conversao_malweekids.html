@@ -541,6 +541,984 @@
            placeholder="Qual? Ex: faltou calça tam. G, produto X..." oninput="verificarHabilitar()" />
   </div>
 
+  <!-- FALTOU PRODUTO (aparece só quando comprou; opcional) -->
+  <div class="card motivos-section" id="produtoFaltaSection">
+    <div class="card-title" style="color: var(--green);">Faltou algum produto ou tamanho? (opcional)</div>
+    <input type="text" id="produtoFaltaInput" class="motivo-detalhe"
+           style="border-color: var(--green); background: var(--green-light); display:block;"
+           placeholder="Ex: faltou calça tam. G, ficou sem a cor azul..." />
+  </div>
+
+  <!-- BOTÃO REGISTRAR -->
+  <button class="btn-registrar" id="btnRegistrar" onclick="registrar()" disabled>
+    Registrar Atendimento
+  </button>
+
+  <!-- EXPORTAR -->
+  <div style="margin-top: 20px;">
+    <button class="btn-exportar" id="btnExportar" onclick="exportarDados()">
+      📋 Copiar Resumo para Análise
+    </button>
+    <div class="export-box" id="exportBox" style="display:none;">
+      <div class="export-label">Selecione tudo e copie 👇</div>
+      <textarea id="exportTexto" readonly onclick="this.select()"></textarea>
+      <button class="btn-copiar" onclick="copiarTexto()">Copiar tudo</button>
+    </div>
+  </div>
+
+  <!-- HISTÓRICO -->
+  <div style="margin-top: 28px;">
+    <div class="historico-title">
+      Histórico do Dia
+      <button class="btn-limpar" onclick="limparHistorico()">Limpar tudo</button>
+    </div>
+    <div id="historico"></div>
+  </div>
+</main>
+
+<!-- MODAL EDITAR VENDEDORAS -->
+<div class="modal-overlay" id="modalVend">
+  <div class="modal">
+    <h3>Editar vendedoras</h3>
+    <div class="sub">Renomeie, adicione ou remova. As mudanças ficam salvas neste aparelho.</div>
+    <div id="vendEditLista"></div>
+    <button type="button" class="btn-add-vend" onclick="addLinhaVend()">+ Adicionar vendedora</button>
+    <div class="modal-actions">
+      <button type="button" class="btn-cancelar-vend" onclick="fecharEditorVend()">Cancelar</button>
+      <button type="button" class="btn-salvar-vend" onclick="salvarVendedoras()">Salvar</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  // Cole aqui a URL do seu Google Apps Script (Malwee Kids) após publicar
+  const SHEETS_URL = 'https://script.google.com/macros/s/AKfycbxrz-hSZ6yzHvqTlbLv5kcgkTjE6oNB8qFnLmJ7ijmm7aIGHEM1w7jkDjZ9z2dZMwhF/exec';
+
+  function motivoParaEnvio(reg) {
+    if (reg.resultado === 'comprou') {
+      return reg.produtoFalta ? ('Faltou produto: ' + reg.produtoFalta) : '-';
+    }
+    return reg.motivo || '-';
+  }
+
+  async function enviarParaSheets(reg) {
+    if (!SHEETS_URL || SHEETS_URL.indexOf('COLE_AQUI') === 0) return;
+    try {
+      await fetch(SHEETS_URL, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          data: new Date().toLocaleDateString('pt-BR'),
+          hora: reg.hora,
+          vendedora: reg.vend,
+          resultado: reg.resultado === 'comprou' ? 'Comprou' : 'Não comprou',
+          motivo: motivoParaEnvio(reg)
+        })
+      });
+    } catch(e) {
+      console.log('Erro ao enviar:', e);
+    }
+  }
+
+  let vendSelecionada = null;
+  let resultadoSelecionado = null;
+  let motivoSelecionado = null;
+  let registros = [];
+
+  // ===== VENDEDORAS (editáveis, salvas no aparelho) =====
+  const VENDEDORAS_PADRAO = ['Patricia', 'Debora', 'Nadia', 'Larissa'];
+  let vendedoras = [];
+
+  function carregarVendedoras() {
+    try {
+      const dados = localStorage.getItem('malweekids_vendedoras');
+      vendedoras = dados ? JSON.parse(dados) : VENDEDORAS_PADRAO.slice();
+    } catch(e) { vendedoras = VENDEDORAS_PADRAO.slice(); }
+    if (!Array.isArray(vendedoras) || vendedoras.length === 0) {
+      vendedoras = VENDEDORAS_PADRAO.slice();
+    }
+  }
+
+  function renderVendedoras() {
+    const row = document.getElementById('vendedoraRow');
+    row.innerHTML = vendedoras.map(nome =>
+      `<button class="vend-btn" onclick="selecionarVend(this, '${nome.replace(/'/g, "\\'")}')">${nome}</button>`
+    ).join('');
+    vendSelecionada = null;
+    verificarHabilitar();
+  }
+
+  // ---- Editor ----
+  function abrirEditorVend() {
+    const lista = document.getElementById('vendEditLista');
+    lista.innerHTML = '';
+    vendedoras.forEach(nome => adicionarLinhaEditor(nome));
+    document.getElementById('modalVend').classList.add('show');
+  }
+  function fecharEditorVend() {
+    document.getElementById('modalVend').classList.remove('show');
+  }
+  function adicionarLinhaEditor(valor) {
+    const lista = document.getElementById('vendEditLista');
+    const div = document.createElement('div');
+    div.className = 'vend-edit-row';
+    div.innerHTML =
+      `<input type="text" value="${(valor || '').replace(/"/g, '&quot;')}" placeholder="Nome da vendedora" maxlength="20">` +
+      `<button type="button" class="btn-remover" onclick="this.parentElement.remove()">✕</button>`;
+    lista.appendChild(div);
+  }
+  function addLinhaVend() { adicionarLinhaEditor(''); }
+  function salvarVendedoras() {
+    const nomes = Array.from(document.querySelectorAll('#vendEditLista input'))
+      .map(i => i.value.trim())
+      .filter(v => v.length > 0);
+    if (nomes.length === 0) {
+      mostrarToast('Deixe pelo menos uma vendedora');
+      return;
+    }
+    vendedoras = nomes;
+    try { localStorage.setItem('malweekids_vendedoras', JSON.stringify(vendedoras)); } catch(e) {}
+    renderVendedoras();
+    fecharEditorVend();
+    mostrarToast('✅ Vendedoras atualizadas!');
+  }
+
+  // Data
+  function formatarData() {
+    const d = new Date();
+    const dias = ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
+    const meses = ['Jan','Fev','Mar','Abr','Mai','Jun','Jul','Ago','Set','Out','Nov','Dez'];
+    return `${dias[d.getDay()]}, ${d.getDate()} ${meses[d.getMonth()]}`;
+  }
+  document.getElementById('dateBadge').textContent = formatarData();
+
+  function selecionarVend(btn, nome) {
+    document.querySelectorAll('.vend-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    vendSelecionada = nome;
+    verificarHabilitar();
+  }
+
+  function selecionarResultado(btn, tipo) {
+    document.querySelectorAll('.res-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    resultadoSelecionado = tipo;
+    motivoSelecionado = null;
+    document.querySelectorAll('.motivo-btn').forEach(b => b.classList.remove('active'));
+
+    const motivos = document.getElementById('motivosSection');
+    const faltaProduto = document.getElementById('produtoFaltaSection');
+    if (tipo === 'nao-comprou') {
+      motivos.classList.add('visible');
+      faltaProduto.classList.remove('visible');
+      document.getElementById('produtoFaltaInput').value = '';
+    } else {
+      motivos.classList.remove('visible');
+      faltaProduto.classList.add('visible');
+    }
+    esconderDetalhe();
+    verificarHabilitar();
+  }
+
+  function motivoPedeDetalhe(m) {
+    return m === 'Outro motivo' || m === 'Não tinha o tamanho';
+  }
+  function esconderDetalhe() {
+    const inp = document.getElementById('motivoDetalhe');
+    inp.style.display = 'none';
+    inp.value = '';
+  }
+
+  function selecionarMotivo(btn, motivo) {
+    document.querySelectorAll('.motivo-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    motivoSelecionado = motivo;
+
+    const inp = document.getElementById('motivoDetalhe');
+    if (motivoPedeDetalhe(motivo)) {
+      inp.placeholder = (motivo === 'Não tinha o tamanho')
+        ? 'Qual tamanho/produto faltou? (opcional)'
+        : 'Escreva o motivo. Ex: faltou produto X, tam. G...';
+      inp.style.display = 'block';
+      inp.focus();
+    } else {
+      esconderDetalhe();
+    }
+    verificarHabilitar();
+  }
+
+  function obterMotivoFinal() {
+    if (!motivoSelecionado) return null;
+    const det = (document.getElementById('motivoDetalhe').value || '').trim();
+    if (motivoSelecionado === 'Outro motivo') return det || 'Outro motivo';
+    if (motivoSelecionado === 'Não tinha o tamanho' && det) return 'Sem tamanho: ' + det;
+    return motivoSelecionado;
+  }
+
+  function verificarHabilitar() {
+    const btn = document.getElementById('btnRegistrar');
+    const det = (document.getElementById('motivoDetalhe').value || '').trim();
+    // "Outro" só habilita depois de escrever o motivo
+    const motivoOk = motivoSelecionado &&
+      (motivoSelecionado !== 'Outro motivo' || det.length > 0);
+    const ok = vendSelecionada &&
+      resultadoSelecionado &&
+      (resultadoSelecionado === 'comprou' || motivoOk);
+    btn.disabled = !ok;
+  }
+
+  function registrar() {
+    const agora = new Date();
+    const hora = agora.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const produtoFaltaTexto = (document.getElementById('produtoFaltaInput').value || '').trim();
+
+    const reg = {
+      vend: vendSelecionada,
+      resultado: resultadoSelecionado,
+      motivo: resultadoSelecionado === 'comprou' ? null : obterMotivoFinal(),
+      produtoFalta: (resultadoSelecionado === 'comprou' && produtoFaltaTexto) ? produtoFaltaTexto : null,
+      hora: hora
+    };
+
+    registros.unshift(reg);
+    salvarLocal();
+    enviarParaSheets(reg);
+    atualizarStats();
+    renderHistorico();
+    resetForm();
+    mostrarToast(resultadoSelecionado === 'comprou' ? '✅ Venda registrada!': '📝 Atendimento salvo!');
+  }
+
+  function resetForm() {
+    vendSelecionada = null;
+    resultadoSelecionado = null;
+    motivoSelecionado = null;
+    document.querySelectorAll('.vend-btn, .res-btn, .motivo-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById('motivosSection').classList.remove('visible');
+    document.getElementById('produtoFaltaSection').classList.remove('visible');
+    document.getElementById('produtoFaltaInput').value = '';
+    esconderDetalhe();
+    document.getElementById('btnRegistrar').disabled = true;
+  }
+
+  function atualizarStats() {
+    const total = registros.length;
+    const vendas = registros.filter(r => r.resultado === 'comprou').length;
+    const taxa = total > 0 ? Math.round((vendas / total) * 100) : null;
+
+    document.getElementById('totalAtend').textContent = total;
+    document.getElementById('totalVendas').textContent = vendas;
+    document.getElementById('taxaConv').textContent = taxa !== null ? taxa + '%' : '—';
+  }
+
+  function renderHistorico() {
+    const cont = document.getElementById('historico');
+    if (registros.length === 0) {
+      cont.innerHTML = '<div class="empty-state"><div class="icon">📋</div>Nenhum atendimento ainda hoje</div>';
+      return;
+    }
+    cont.innerHTML = registros.map(r => {
+      const comprou = r.resultado === 'comprou';
+      const detalhe = comprou
+        ? (r.produtoFalta ? ('Venda ✓ · Faltou: ' + r.produtoFalta) : 'Venda realizada ✓')
+        : (r.motivo || 'Não comprou');
+      return `
+        <div class="registro-item">
+          <div class="reg-icon ${comprou ? 'verde' : 'vermelho'}">${comprou ? '🛍️' : '🚶'}</div>
+          <div class="reg-info">
+            <div class="reg-vend">${r.vend}</div>
+            <div class="reg-detalhe">${detalhe}</div>
+          </div>
+          <div class="reg-hora">${r.hora}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function limparHistorico() {
+    if (!confirm('Limpar todos os registros de hoje?')) return;
+    registros = [];
+    salvarLocal();
+    atualizarStats();
+    renderHistorico();
+  }
+
+  function mostrarToast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    setTimeout(() => t.classList.remove('show'), 2000);
+  }
+
+  function salvarLocal() {
+    try {
+      const hoje = new Date().toDateString();
+      localStorage.setItem('malweekids_registros_' + hoje, JSON.stringify(registros));
+    } catch(e) {}
+  }
+
+  function carregarLocal() {
+    try {
+      const hoje = new Date().toDateString();
+      const dados = localStorage.getItem('malweekids_registros_' + hoje);
+      if (dados) registros = JSON.parse(dados);
+    } catch(e) {}
+  }
+
+  function exportarDados() {
+    if (registros.length === 0) {
+      mostrarToast('Nenhum registro para exportar');
+      return;
+    }
+
+    const hoje = new Date().toLocaleDateString('pt-BR');
+    const total = registros.length;
+    const vendas = registros.filter(r => r.resultado === 'comprou').length;
+    const naoVendas = total - vendas;
+    const taxa = Math.round((vendas / total) * 100);
+
+    // Motivos
+    const motivoCount = {};
+    registros.filter(r => r.motivo).forEach(r => {
+      motivoCount[r.motivo] = (motivoCount[r.motivo] || 0) + 1;
+    });
+    const motivosOrdenados = Object.entries(motivoCount).sort((a,b) => b[1]-a[1]);
+
+    // Produtos em falta (mesmo com venda)
+    const produtoFaltaCount = {};
+    registros.filter(r => r.resultado === 'comprou' && r.produtoFalta).forEach(r => {
+      produtoFaltaCount[r.produtoFalta] = (produtoFaltaCount[r.produtoFalta] || 0) + 1;
+    });
+    const produtosFaltaOrdenados = Object.entries(produtoFaltaCount).sort((a,b) => b[1]-a[1]);
+
+    // Por vendedora
+    const vendCount = {};
+    const vendVendas = {};
+    registros.forEach(r => {
+      vendCount[r.vend] = (vendCount[r.vend] || 0) + 1;
+      if (r.resultado === 'comprou') vendVendas[r.vend] = (vendVendas[r.vend] || 0) + 1;
+    });
+
+    let texto = `===== MALWEE KIDS =====\n`;
+    texto += `Data: ${hoje}\n`;
+    texto += `Exportado: ${new Date().toLocaleTimeString('pt-BR', {hour:'2-digit',minute:'2-digit'})}\n`;
+    texto += `\n--- RESUMO DO DIA ---\n`;
+    texto += `Total de atendimentos: ${total}\n`;
+    texto += `Vendas realizadas: ${vendas}\n`;
+    texto += `Saíram sem comprar: ${naoVendas}\n`;
+    texto += `Taxa de conversão: ${taxa}%\n`;
+
+    if (motivosOrdenados.length > 0) {
+      texto += `\n--- MOTIVOS DE NÃO COMPRA ---\n`;
+      motivosOrdenados.forEach(([mot, qtd]) => {
+        texto += `${mot}: ${qtd}x\n`;
+      });
+    }
+
+    if (produtosFaltaOrdenados.length > 0) {
+      texto += `\n--- PRODUTOS EM FALTA (mesmo com venda) ---\n`;
+      produtosFaltaOrdenados.forEach(([prod, qtd]) => {
+        texto += `${prod}: ${qtd}x\n`;
+      });
+    }
+
+    texto += `\n--- POR VENDEDORA ---\n`;
+    Object.keys(vendCount).forEach(v => {
+      const atend = vendCount[v];
+      const vend = vendVendas[v] || 0;
+      const t = Math.round((vend/atend)*100);
+      texto += `${v}: ${vend}/${atend} vendas (${t}%)\n`;
+    });
+
+    texto += `\n--- REGISTRO COMPLETO ---\n`;
+    [...registros].reverse().forEach(r => {
+      let res;
+      if (r.resultado === 'comprou') {
+        res = r.produtoFalta ? `COMPROU (faltou: ${r.produtoFalta})` : 'COMPROU';
+      } else {
+        res = `NÃO COMPROU (${r.motivo || '-'})`;
+      }
+      texto += `${r.hora} | ${r.vend} | ${res}\n`;
+    });
+
+    texto += `\n[Cole este texto no Claude para análise]`;
+
+    document.getElementById('exportTexto').value = texto;
+    document.getElementById('exportBox').style.display = 'block';
+    document.getElementById('exportBox').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function copiarTexto() {
+    const textarea = document.getElementById('exportTexto');
+    textarea.select();
+    try {
+      document.execCommand('copy');
+      mostrarToast('✅ Copiado! Cole no Claude para análise.');
+    } catch(e) {
+      mostrarToast('Selecione o texto e copie manualmente');
+    }
+  }
+
+  // Fecha o modal ao tocar fora dele
+  document.getElementById('modalVend').addEventListener('click', function(e) {
+    if (e.target === this) fecharEditorVend();
+  });
+
+  // Init
+  carregarVendedoras();
+  renderVendedoras();
+  carregarLocal();
+  atualizarStats();
+  renderHistorico();
+</script>
+</body>
+</html>
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Malwee Kids — Controle de Atendimento</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Serif+Display&display=swap');
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --blue: #1A5EFF;
+    --blue-light: #E8EFFF;
+    --blue-dark: #1347C4;
+    --yellow: #E2F03B;
+    --yellow-dark: #B8C400;
+    --ink: #1A1A1A;
+    --muted: #6B6B6B;
+    --line: #E3E3E3;
+    --bg: #F7F8FA;
+    --white: #FFFFFF;
+    --green: #2E9E5B;
+    --green-light: #E5F5EC;
+    --amber: #C47A2A;
+    --amber-light: #FBF0E0;
+  }
+
+  body {
+    font-family: 'DM Sans', sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* HEADER */
+  header {
+    background: var(--white);
+    border-bottom: 1px solid var(--line);
+    padding: 16px 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  .logo {
+    font-family: 'DM Serif Display', serif;
+    font-size: 20px;
+    color: var(--blue);
+    letter-spacing: 0.5px;
+  }
+  .logo span { color: var(--ink); font-size: 13px; font-family: 'DM Sans', sans-serif; display: block; font-weight: 500; letter-spacing: 0; }
+  .date-badge {
+    background: var(--yellow);
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 700;
+    padding: 6px 14px;
+    border-radius: 20px;
+  }
+
+  /* STATS BAR */
+  .stats-bar {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 1px;
+    background: var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .stat {
+    background: var(--white);
+    padding: 16px 12px;
+    text-align: center;
+  }
+  .stat-num {
+    font-family: 'DM Serif Display', serif;
+    font-size: 28px;
+    color: var(--ink);
+    line-height: 1;
+  }
+  .stat-num.blue { color: var(--blue); }
+  .stat-num.green { color: var(--green); }
+  .stat-label {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 500;
+    margin-top: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+
+  /* MAIN */
+  main {
+    flex: 1;
+    padding: 20px 16px;
+    max-width: 600px;
+    margin: 0 auto;
+    width: 100%;
+  }
+
+  /* REGISTRO CARD */
+  .card {
+    background: var(--white);
+    border-radius: 16px;
+    border: 1px solid var(--line);
+    padding: 24px;
+    margin-bottom: 20px;
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--muted);
+    margin-bottom: 16px;
+  }
+
+  /* VENDEDORA SELECT */
+  .vendedora-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 20px;
+  }
+  .vend-btn {
+    flex: 1;
+    min-width: 80px;
+    padding: 10px 8px;
+    border-radius: 10px;
+    border: 2px solid var(--line);
+    background: var(--white);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--muted);
+    cursor: pointer;
+    transition: all 0.15s;
+    text-align: center;
+  }
+  .vend-btn.active {
+    border-color: var(--blue);
+    background: var(--blue-light);
+    color: var(--blue-dark);
+  }
+
+  /* RESULTADO BUTTONS */
+  .resultado-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .res-btn {
+    padding: 20px 12px;
+    border-radius: 14px;
+    border: 2px solid var(--line);
+    background: var(--white);
+    cursor: pointer;
+    transition: all 0.15s;
+    text-align: center;
+    font-family: 'DM Sans', sans-serif;
+  }
+  .res-btn .emoji { font-size: 28px; display: block; margin-bottom: 6px; }
+  .res-btn .label { font-size: 15px; font-weight: 700; color: var(--ink); }
+  .res-btn .sublabel { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .res-btn.comprou.active {
+    border-color: var(--green);
+    background: var(--green-light);
+  }
+  .res-btn.nao-comprou.active {
+    border-color: var(--blue);
+    background: var(--blue-light);
+  }
+
+  /* MOTIVOS */
+  .motivos-section {
+    display: none;
+    margin-bottom: 20px;
+  }
+  .motivos-section.visible { display: block; }
+  .motivos-section .card-title { margin-bottom: 12px; }
+  .motivos-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .motivo-btn {
+    padding: 12px 10px;
+    border-radius: 10px;
+    border: 2px solid var(--line);
+    background: var(--white);
+    cursor: pointer;
+    text-align: center;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    transition: all 0.15s;
+    line-height: 1.3;
+  }
+  .motivo-btn.active {
+    border-color: var(--amber);
+    background: var(--amber-light);
+    color: var(--amber);
+  }
+  .motivo-detalhe {
+    width: 100%;
+    margin-top: 12px;
+    padding: 12px 14px;
+    border: 2px solid var(--amber);
+    border-radius: 10px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    color: var(--ink);
+    background: var(--amber-light);
+  }
+  .motivo-detalhe:focus { outline: none; }
+
+  /* BOTÃO REGISTRAR */
+  .btn-registrar {
+    width: 100%;
+    padding: 18px;
+    background: var(--blue);
+    color: var(--white);
+    border: none;
+    border-radius: 14px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 16px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s;
+    letter-spacing: 0.3px;
+  }
+  .btn-registrar:active { background: var(--blue-dark); }
+  .btn-registrar:disabled { background: var(--line); color: var(--muted); cursor: not-allowed; }
+
+  /* HISTÓRICO */
+  .historico-title {
+    font-size: 13px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    color: var(--muted);
+    margin-bottom: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .btn-limpar {
+    font-size: 12px;
+    color: var(--blue);
+    background: none;
+    border: none;
+    cursor: pointer;
+    font-family: 'DM Sans', sans-serif;
+    font-weight: 600;
+    padding: 4px 8px;
+  }
+
+  .registro-item {
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .reg-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    flex-shrink: 0;
+  }
+  .reg-icon.verde { background: var(--green-light); }
+  .reg-icon.vermelho { background: var(--blue-light); }
+  .reg-info { flex: 1; }
+  .reg-vend { font-size: 14px; font-weight: 700; color: var(--ink); }
+  .reg-detalhe { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .reg-hora { font-size: 12px; color: var(--muted); flex-shrink: 0; }
+
+  /* TOAST */
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(80px);
+    background: var(--ink);
+    color: var(--white);
+    padding: 12px 24px;
+    border-radius: 30px;
+    font-size: 14px;
+    font-weight: 600;
+    transition: transform 0.3s ease;
+    z-index: 100;
+    white-space: nowrap;
+  }
+  .toast.show { transform: translateX(-50%) translateY(0); }
+
+  .btn-exportar {
+    width: 100%;
+    padding: 16px;
+    background: var(--ink);
+    color: var(--white);
+    border: none;
+    border-radius: 14px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  .btn-exportar:active { background: #333; }
+  .export-box {
+    margin-top: 12px;
+    background: var(--white);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px;
+  }
+  .export-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-bottom: 10px;
+  }
+  .export-box textarea {
+    width: 100%;
+    height: 180px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+    font-family: monospace;
+    font-size: 13px;
+    color: var(--ink);
+    background: var(--bg);
+    resize: none;
+    line-height: 1.6;
+  }
+  .btn-copiar {
+    margin-top: 10px;
+    width: 100%;
+    padding: 12px;
+    background: var(--blue);
+    color: var(--white);
+    border: none;
+    border-radius: 10px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .empty-state {
+    text-align: center;
+    padding: 32px 16px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .empty-state .icon { font-size: 32px; margin-bottom: 8px; }
+
+  /* EDITAR VENDEDORAS */
+  .btn-editar-vend {
+    background: none;
+    border: none;
+    color: var(--blue);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 2px 4px;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+  .modal-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.45);
+    z-index: 200;
+    align-items: flex-end;
+    justify-content: center;
+  }
+  .modal-overlay.show { display: flex; }
+  .modal {
+    background: var(--white);
+    width: 100%;
+    max-width: 600px;
+    border-radius: 20px 20px 0 0;
+    padding: 24px 20px 28px;
+    max-height: 85vh;
+    overflow-y: auto;
+  }
+  .modal h3 {
+    font-family: 'DM Serif Display', serif;
+    font-size: 20px;
+    color: var(--ink);
+    margin-bottom: 4px;
+  }
+  .modal .sub { font-size: 13px; color: var(--muted); margin-bottom: 18px; }
+  .vend-edit-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .vend-edit-row input {
+    flex: 1;
+    padding: 12px 14px;
+    border: 2px solid var(--line);
+    border-radius: 10px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 15px;
+    color: var(--ink);
+  }
+  .vend-edit-row input:focus { outline: none; border-color: var(--blue); }
+  .btn-remover {
+    width: 42px;
+    height: 42px;
+    flex-shrink: 0;
+    border: 2px solid var(--line);
+    background: var(--white);
+    border-radius: 10px;
+    color: var(--blue);
+    font-size: 18px;
+    cursor: pointer;
+  }
+  .btn-add-vend {
+    width: 100%;
+    padding: 12px;
+    border: 2px dashed var(--line);
+    background: var(--white);
+    border-radius: 10px;
+    color: var(--muted);
+    font-family: 'DM Sans', sans-serif;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    margin-top: 4px;
+  }
+  .modal-actions { display: flex; gap: 10px; margin-top: 22px; }
+  .btn-salvar-vend {
+    flex: 1;
+    padding: 15px;
+    background: var(--blue);
+    color: var(--white);
+    border: none;
+    border-radius: 12px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .btn-cancelar-vend {
+    padding: 15px 20px;
+    background: var(--white);
+    color: var(--muted);
+    border: 2px solid var(--line);
+    border-radius: 12px;
+    font-family: 'DM Sans', sans-serif;
+    font-size: 15px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    Malwee Kids
+    <span>Controle de Atendimento</span>
+  </div>
+  <div class="date-badge" id="dateBadge"></div>
+</header>
+
+<div class="stats-bar">
+  <div class="stat">
+    <div class="stat-num" id="totalAtend">0</div>
+    <div class="stat-label">Atendimentos</div>
+  </div>
+  <div class="stat">
+    <div class="stat-num green" id="totalVendas">0</div>
+    <div class="stat-label">Vendas</div>
+  </div>
+  <div class="stat">
+    <div class="stat-num blue" id="taxaConv">—</div>
+    <div class="stat-label">Conversão</div>
+  </div>
+</div>
+
+<main>
+  <!-- REGISTRO -->
+  <div class="card">
+    <div class="card-title">Novo Atendimento</div>
+
+    <div class="card-title" style="font-size:11px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center;">
+      <span>Vendedora</span>
+      <button type="button" class="btn-editar-vend" onclick="abrirEditorVend()">⚙️ Editar</button>
+    </div>
+    <div class="vendedora-row" id="vendedoraRow"></div>
+
+    <div class="card-title" style="font-size:11px; margin-bottom:8px;">Resultado</div>
+    <div class="resultado-row">
+      <button class="res-btn comprou" onclick="selecionarResultado(this, 'comprou')">
+        <span class="emoji">🛍️</span>
+        <div class="label">Comprou</div>
+        <div class="sublabel">Venda realizada</div>
+      </button>
+      <button class="res-btn nao-comprou" onclick="selecionarResultado(this, 'nao-comprou')">
+        <span class="emoji">🚶</span>
+        <div class="label">Não comprou</div>
+        <div class="sublabel">Saiu sem comprar</div>
+      </button>
+    </div>
+  </div>
+
+  <!-- MOTIVOS (aparece só quando não comprou) -->
+  <div class="card motivos-section" id="motivosSection">
+    <div class="card-title">Por que não comprou?</div>
+    <div class="motivos-grid">
+      <button class="motivo-btn" onclick="selecionarMotivo(this, 'Preço alto')">💰 Preço alto</button>
+      <button class="motivo-btn" onclick="selecionarMotivo(this, 'Não tinha o tamanho')">📏 Sem tamanho</button>
+      <button class="motivo-btn" onclick="selecionarMotivo(this, 'Não gostou do produto')">😐 Não gostou</button>
+      <button class="motivo-btn" onclick="selecionarMotivo(this, 'Vai pensar')">🤔 Vai pensar</button>
+      <button class="motivo-btn" onclick="selecionarMotivo(this, 'Só estava olhando')">👀 Só olhando</button>
+      <button class="motivo-btn" onclick="selecionarMotivo(this, 'Outro motivo')">➕ Outro</button>
+    </div>
+    <input type="text" id="motivoDetalhe" class="motivo-detalhe" style="display:none;"
+           placeholder="Qual? Ex: faltou calça tam. G, produto X..." oninput="verificarHabilitar()" />
+  </div>
+
   <!-- BOTÃO REGISTRAR -->
   <button class="btn-registrar" id="btnRegistrar" onclick="registrar()" disabled>
     Registrar Atendimento
